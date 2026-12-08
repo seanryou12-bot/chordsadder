@@ -3,6 +3,7 @@ import { renderScore } from "./render.js";
 import { analyze, transform, setApiKey, errorMessage, UserError } from "./ai.js";
 
 const $ = (id) => document.getElementById(id);
+$("loadError").remove();
 
 let state = null; // 현재 악보
 let busy = false;
@@ -19,8 +20,13 @@ const newState = (page, layout) => ({
 
 // ------------------------------------------------------------ 이미지 넣기
 
+const CAPTURE_TIP = "악보를 화면 캡처(Win+Shift+S)한 뒤 Ctrl+V로 붙여 넣어 주세요.";
+
 async function load(file) {
-  if (busy || !file?.type.startsWith("image/")) return;
+  if (busy) return setStatus("AI가 작업 중입니다. 끝난 뒤에 새 악보를 넣어 주세요.", true);
+  if (file.type === "application/pdf" || /.pdf$/i.test(file.name)) {
+    return setStatus(`PDF는 바로 넣을 수 없어요. ${CAPTURE_TIP}`, true);
+  }
   setStatus("");
   try {
     const bitmap = await createImageBitmap(file);
@@ -46,16 +52,26 @@ async function load(file) {
     update();
   } catch (error) {
     console.error(error);
-    setStatus("이미지를 읽지 못했습니다.", true);
-    alert("이미지를 읽지 못했습니다.");
+    setStatus(`이 파일은 이미지로 읽을 수 없어요. ${CAPTURE_TIP}`, true);
   }
 }
 
+/** 붙여넣기·끌어놓기 데이터에서 파일 꺼내기 */
+function fileFrom(data) {
+  const files = [...data.files];
+  for (const item of data.items) {
+    if (item.kind === "file" && !files.length) files.push(item.getAsFile());
+  }
+  return files.find((f) => f?.type.startsWith("image/")) ?? files[0];
+}
+
 document.addEventListener("paste", (e) => {
-  const item = [...e.clipboardData.items].find((i) => i.type.startsWith("image/"));
-  if (item) {
+  const file = fileFrom(e.clipboardData);
+  if (file) {
     e.preventDefault();
-    load(item.getAsFile());
+    load(file);
+  } else if (!e.target.closest?.("input, textarea")) {
+    setStatus(`클립보드에 이미지가 없어요. ${CAPTURE_TIP}`, true);
   }
 });
 document.addEventListener("dragover", (e) => {
@@ -66,12 +82,14 @@ document.addEventListener("dragleave", () => $("drop").classList.remove("over"))
 document.addEventListener("drop", (e) => {
   e.preventDefault();
   $("drop").classList.remove("over");
-  load(e.dataTransfer.files[0]);
+  const file = fileFrom(e.dataTransfer);
+  if (file) load(file);
+  else setStatus("다른 웹페이지의 이미지는 끌어올 수 없어요. 이미지를 우클릭해 '이미지 복사' 후 Ctrl+V 하세요.", true);
 });
 $("drop").addEventListener("click", () => $("file").click());
 $("drop").addEventListener("keydown", (e) => e.key === "Enter" && $("file").click());
 $("file").addEventListener("change", (e) => {
-  load(e.target.files[0]);
+  if (e.target.files[0]) load(e.target.files[0]);
   e.target.value = "";
 });
 $("newBtn").addEventListener("click", () => {

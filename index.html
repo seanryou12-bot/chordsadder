@@ -16,6 +16,13 @@
   </header>
 
   <main>
+    <!-- 스크립트가 실행되면 바로 사라짐. 파일을 직접 열면 남아서 안내한다. -->
+    <div id="loadError" class="load-error">
+      프로그램이 시작되지 않았어요. 컴퓨터의 index.html 파일을 직접 열었다면 동작하지 않습니다.
+      <a href="https://seanryou12-bot.github.io/chordsadder/">웹사이트로 열기</a>
+    </div>
+    <div id="status" role="status" hidden></div>
+
     <section id="drop" class="drop" tabindex="0">
       <strong>여기에 악보 이미지를 붙여 넣으세요 (Ctrl+V)</strong>
       <span>끌어다 놓거나 클릭해서 파일을 골라도 됩니다 · 화면 캡처나 스캔한 반듯한 이미지가 가장 정확해요</span>
@@ -82,7 +89,6 @@
           </nav>
           <button id="saveBtn">PNG 저장</button>
         </div>
-        <div id="status" role="status" hidden></div>
         <div class="paper"><canvas id="view"></canvas></div>
       </section>
     </div>
