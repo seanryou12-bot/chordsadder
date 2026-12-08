@@ -41,6 +41,7 @@ function analyzeImage(image) {
 
 async function load(file) {
   if (busy) return setStatus("작업 중입니다. 끝난 뒤에 새 악보를 넣어 주세요.", true);
+  let loaded = false;
   const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
   busy = true;
   setStatus(isPdf ? "PDF 여는 중…" : "");
@@ -55,6 +56,7 @@ async function load(file) {
       next = { name: "악보", pdf: null, count: 1, index: 0, states: [analyzeImage(bitmap)] };
     }
     await showPage(0, next);
+    loaded = true;
   } catch (error) {
     console.error(error);
     if (error.name === "PasswordException") setStatus("암호가 걸린 PDF는 열 수 없어요. 암호를 해제한 뒤 넣어 주세요.", true);
@@ -64,6 +66,26 @@ async function load(file) {
     busy = false;
     update();
   }
+  if (loaded) afterLoad();
+}
+
+/** 악보를 넣은 직후: 키가 있으면 바로 코드를 표시하고, 없으면 다음에 할 일을 안내 */
+function afterLoad() {
+  const { layout } = state;
+  if (!layout.systems.length || layout.staveCount % 2) return; // 오선 인식 안내를 그대로 둠
+  if (!$("apiKey").value.trim()) {
+    askForKey(`악보를 불러왔어요 (${layout.measures.length}마디). `);
+  } else if ($("autoChords").checked) {
+    showChords();
+  } else {
+    setStatus(`악보를 불러왔어요 (${layout.measures.length}마디). '코드 표시'를 눌러 주세요.`);
+  }
+}
+
+function askForKey(prefix = "") {
+  setStatus(`${prefix}코드를 표시하려면 왼쪽 빨간 칸에 Claude API 키를 넣고 Enter를 누르세요.`, true);
+  $("keyCard").classList.add("need");
+  $("apiKey").focus();
 }
 
 /** target 문서의 index쪽을 화면에 연다. (처음 여는 쪽은 PDF에서 그림) */
@@ -207,6 +229,7 @@ const KEY_STORE = "chordsadder.apiKey";
 function applyKey() {
   const key = $("apiKey").value.trim();
   setApiKey(key);
+  if (key) $("keyCard").classList.remove("need");
   if (key && $("rememberKey").checked) localStorage.setItem(KEY_STORE, key);
   else localStorage.removeItem(KEY_STORE);
 }
@@ -219,6 +242,13 @@ if (savedKey) {
 }
 $("apiKey").addEventListener("input", applyKey);
 $("rememberKey").addEventListener("change", applyKey);
+$("apiKey").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && $("apiKey").value.trim()) showChords();
+});
+
+const AUTO_STORE = "chordsadder.autoChords";
+$("autoChords").checked = localStorage.getItem(AUTO_STORE) !== "off";
+$("autoChords").addEventListener("change", () => localStorage.setItem(AUTO_STORE, $("autoChords").checked ? "on" : "off"));
 
 async function ensureAnalysis() {
   if (state.analysis) return;
@@ -241,7 +271,7 @@ async function run(task) {
   } catch (error) {
     console.error(error);
     setStatus(errorMessage(error), true);
-    if (error instanceof UserError && !$("apiKey").value.trim()) $("apiKey").focus();
+    if (error instanceof UserError && !$("apiKey").value.trim()) askForKey();
   } finally {
     busy = false;
     update();
@@ -267,14 +297,15 @@ async function convert(instruction, { fresh = false } = {}) {
   return result.message;
 }
 
-$("chordsBtn").addEventListener("click", () =>
-  run(async () => {
+function showChords() {
+  return run(async () => {
     await ensureAnalysis();
     state.view = "chords";
     const missing = state.layout.measures.length - state.analysis.measures.length;
     return missing > 0 ? `${missing}개 마디를 읽지 못했습니다.` : "코드를 표시했습니다. 틀린 코드는 왼쪽에서 직접 고칠 수 있어요.";
-  }),
-);
+  });
+}
+$("chordsBtn").addEventListener("click", showChords);
 
 $("simplifyBtn").addEventListener("click", () =>
   run(() =>
