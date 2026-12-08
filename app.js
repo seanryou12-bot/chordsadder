@@ -1,6 +1,8 @@
 import { prepare, detectLayout } from "./detect.js";
 import { renderScore } from "./render.js";
 import { openPdf, renderPdfPage } from "./pdf.js";
+import { recognize } from "./recognize.js";
+import { arrange } from "./arrange.js";
 import { analyze, transform, setApiKey, errorMessage, UserError } from "./ai.js";
 
 const $ = (id) => document.getElementById(id);
@@ -15,8 +17,11 @@ const newState = (page, layout) => ({
   layout,
   images: null, // AI에게 보낼 시스템별 이미지
   analysis: null, // 판독 결과
+  byAi: false, // 판독을 AI가 했는지
+  keyFifths: null, // 사용자가 고른 조표 (null = 자동)
+  time: null, // 사용자가 고른 박자
   replaced: new Map(), // 변환된 마디
-  view: "original",
+  view: "chords", // 편집본에 보여줄 것
   outputs: {}, // 렌더 결과 캔버스
   log: [], // AI 요청 기록
 });
@@ -41,7 +46,6 @@ function analyzeImage(image) {
 
 async function load(file) {
   if (busy) return setStatus("작업 중입니다. 끝난 뒤에 새 악보를 넣어 주세요.", true);
-  let loaded = false;
   const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
   busy = true;
   setStatus(isPdf ? "PDF 여는 중…" : "");
@@ -56,7 +60,6 @@ async function load(file) {
       next = { name: "악보", pdf: null, count: 1, index: 0, states: [analyzeImage(bitmap)] };
     }
     await showPage(0, next);
-    loaded = true;
   } catch (error) {
     console.error(error);
     if (error.name === "PasswordException") setStatus("암호가 걸린 PDF는 열 수 없어요. 암호를 해제한 뒤 넣어 주세요.", true);
@@ -66,26 +69,6 @@ async function load(file) {
     busy = false;
     update();
   }
-  if (loaded) afterLoad();
-}
-
-/** 악보를 넣은 직후: 키가 있으면 바로 코드를 표시하고, 없으면 다음에 할 일을 안내 */
-function afterLoad() {
-  const { layout } = state;
-  if (!layout.systems.length || layout.staveCount % 2) return; // 오선 인식 안내를 그대로 둠
-  if (!$("apiKey").value.trim()) {
-    askForKey(`악보를 불러왔어요 (${layout.measures.length}마디). `);
-  } else if ($("autoChords").checked) {
-    showChords();
-  } else {
-    setStatus(`악보를 불러왔어요 (${layout.measures.length}마디). '코드 표시'를 눌러 주세요.`);
-  }
-}
-
-function askForKey(prefix = "") {
-  setStatus(`${prefix}코드를 표시하려면 왼쪽 빨간 칸에 Claude API 키를 넣고 Enter를 누르세요.`, true);
-  $("keyCard").classList.add("need");
-  $("apiKey").focus();
 }
 
 /** target 문서의 index쪽을 화면에 연다. (처음 여는 쪽은 PDF에서 그림) */
@@ -106,13 +89,14 @@ async function showPage(index, target = doc) {
   $("log").replaceChildren(...state.log);
   if (state.analysis) buildChordEditor();
   else $("editor").hidden = true;
+  syncSelects();
 
   const { layout } = state;
   if (!layout.systems.length) {
     setStatus("오선(큰보표)을 찾지 못했습니다. 기울어지지 않은 선명한 피아노 악보를 넣어 주세요.", true);
   } else if (layout.staveCount % 2) {
     setStatus("오선 수가 홀수입니다. 두 줄(오른손·왼손)이 모두 보이도록 잘라 주세요.", true);
-  } else setStatus("");
+  } else setStatus(state.analysis ? "" : `악보를 불러왔어요 (${layout.measures.length}마디).`);
 }
 
 async function turnPage(step) {
@@ -229,7 +213,6 @@ const KEY_STORE = "chordsadder.apiKey";
 function applyKey() {
   const key = $("apiKey").value.trim();
   setApiKey(key);
-  if (key) $("keyCard").classList.remove("need");
   if (key && $("rememberKey").checked) localStorage.setItem(KEY_STORE, key);
   else localStorage.removeItem(KEY_STORE);
 }
@@ -242,23 +225,69 @@ if (savedKey) {
 }
 $("apiKey").addEventListener("input", applyKey);
 $("rememberKey").addEventListener("change", applyKey);
-$("apiKey").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && $("apiKey").value.trim()) showChords();
-});
 
-const AUTO_STORE = "chordsadder.autoChords";
-$("autoChords").checked = localStorage.getItem(AUTO_STORE) !== "off";
-$("autoChords").addEventListener("change", () => localStorage.setItem(AUTO_STORE, $("autoChords").checked ? "on" : "off"));
+// ------------------------------------------------------------ 조표·박자
 
-async function ensureAnalysis() {
-  if (state.analysis) return;
+const KEY_NAMES = ["C♭", "G♭", "D♭", "A♭", "E♭", "B♭", "F", "C", "G", "D", "A", "E", "B", "F♯", "C♯"];
+const keyLabel = (fifths) =>
+  `${KEY_NAMES[fifths + 7]}장조 (${fifths === 0 ? "없음" : (fifths > 0 ? "♯" : "♭") + Math.abs(fifths)})`;
+
+for (const [value, label] of [["", "자동"], ...KEY_NAMES.map((_, i) => [String(i - 7), keyLabel(i - 7)])]) {
+  $("key").add(new Option(label, value));
+}
+for (const value of ["", "4/4", "3/4", "2/4", "2/2", "6/8", "3/8", "9/8", "12/8"]) {
+  $("time").add(new Option(value || "자동", value));
+}
+
+function syncSelects() {
+  $("key").value = state.keyFifths ?? "";
+  $("time").value = state.time ?? "";
+  const { analysis } = state;
+  $("key").options[0].text = analysis ? `자동: ${keyLabel(analysis.keyFifths)}` : "자동";
+  $("time").options[0].text = analysis ? `자동: ${analysis.timeNum}/${analysis.timeDen}` : "자동";
+}
+
+for (const id of ["key", "time"]) {
+  $(id).addEventListener("change", () => {
+    if (!state || busy) return;
+    state.keyFifths = $("key").value === "" ? null : Number($("key").value);
+    state.time = $("time").value || null;
+    if (!state.analysis) return;
+    // 바뀐 설정으로 다시 읽기
+    const converted = state.replaced.size > 0;
+    readLocally();
+    if (converted) state.replaced = arrange(state.analysis, $("style").value);
+    update();
+  });
+}
+
+// ------------------------------------------------------------ 키 없이 판독
+
+function readLocally() {
+  state.analysis = recognize(state.page, state.layout, {
+    keyFifths: state.keyFifths ?? undefined,
+    time: state.time ?? undefined,
+  });
+  state.byAi = false;
+  state.replaced = new Map();
+  buildChordEditor();
+  syncSelects();
+}
+
+const chordCount = () => state.analysis.measures.filter((m) => m.chords.length).length;
+
+async function ensureAiAnalysis() {
+  if (state.analysis && state.byAi) return;
   const { layout } = state;
   state.images ??= systemImages(state);
   const analysis = await withProgress("악보 읽는 중", (onProgress) =>
     analyze({ images: state.images, measureCount: layout.measures.length }, onProgress),
   );
   state.analysis = analysis;
+  state.byAi = true;
+  state.replaced = new Map();
   buildChordEditor();
+  syncSelects();
 }
 
 async function run(task) {
@@ -266,29 +295,29 @@ async function run(task) {
   busy = true;
   update();
   try {
+    await new Promise((resolve) => setTimeout(resolve, 30)); // 상태 문구가 먼저 보이도록
     const message = await task();
     setStatus(message ?? "");
   } catch (error) {
     console.error(error);
     setStatus(errorMessage(error), true);
-    if (error instanceof UserError && !$("apiKey").value.trim()) askForKey();
+    if (error instanceof UserError && !$("apiKey").value.trim()) $("apiKey").focus();
   } finally {
     busy = false;
     update();
   }
 }
 
-async function convert(instruction, { fresh = false } = {}) {
-  await ensureAnalysis();
+async function convert(instruction) {
+  await ensureAiAnalysis();
   // 이미 변환한 결과가 있으면 그 위에서 수정
   const current = {
     ...state.analysis,
-    measures: state.analysis.measures.map((m) => (fresh ? m : { ...m, ...state.replaced.get(m.id) })),
+    measures: state.analysis.measures.map((m) => ({ ...m, ...state.replaced.get(m.id) })),
   };
   const result = await withProgress("왼손 편곡 중", (onProgress) =>
     transform({ images: state.images, analysis: current, instruction }, onProgress),
   );
-  if (fresh) state.replaced.clear();
   for (const m of result.measures) {
     state.replaced.set(m.id, { chords: m.chords, leftHand: m.leftHand });
   }
@@ -297,23 +326,27 @@ async function convert(instruction, { fresh = false } = {}) {
   return result.message;
 }
 
-function showChords() {
-  return run(async () => {
-    await ensureAnalysis();
+$("chordsBtn").addEventListener("click", () =>
+  run(() => {
+    setStatus("코드를 읽는 중…");
+    if (!state.analysis) readLocally();
     state.view = "chords";
-    const missing = state.layout.measures.length - state.analysis.measures.length;
-    return missing > 0 ? `${missing}개 마디를 읽지 못했습니다.` : "코드를 표시했습니다. 틀린 코드는 왼쪽에서 직접 고칠 수 있어요.";
-  });
-}
-$("chordsBtn").addEventListener("click", showChords);
+    return chordCount()
+      ? `${chordCount()}개 마디에 코드를 넣었습니다. 틀린 코드는 '코드 직접 고치기'에서 바꿀 수 있어요.`
+      : "왼손 음표를 읽지 못했습니다. 더 크고 선명한 악보를 넣어 주세요.";
+  }),
+);
 
 $("simplifyBtn").addEventListener("click", () =>
-  run(() =>
-    convert(
-      `모든 마디의 복잡한 왼손을 원곡보다 단순하고 치기 쉽게 바꿔 주세요. 반주 모양: ${$("style").value}. 코드는 유지해 주세요.`,
-      { fresh: true }, // 변환 버튼은 항상 원본에서 새로 변환
-    ),
-  ),
+  run(() => {
+    setStatus("왼손을 바꾸는 중…");
+    if (!state.analysis) readLocally();
+    state.replaced = arrange(state.analysis, $("style").value);
+    state.view = "converted";
+    return state.replaced.size
+      ? `${state.replaced.size}개 마디의 왼손을 바꿨습니다. 코드를 고치면 반주도 다시 만들어집니다.`
+      : "바꿀 수 있는 마디를 찾지 못했습니다.";
+  }),
 );
 
 $("askBtn").addEventListener("click", () => {
@@ -353,13 +386,15 @@ function buildChordEditor() {
       input.addEventListener("change", () => {
         const old = chords();
         const symbols = input.value.trim().split(/\s+/).filter(Boolean);
-        const next = symbols.map((symbol, i) => ({
-          symbol,
-          beat: old.length === symbols.length ? old[i].beat : (measure.length * i) / symbols.length,
-        }));
+        const next = symbols.map((symbol, i) =>
+          old.length === symbols.length
+            ? { ...old[i], symbol }
+            : { symbol, beat: (measure.length * i) / symbols.length },
+        );
         measure.chords = next;
         const converted = state.replaced.get(measure.id);
-        if (converted) converted.chords = next;
+        if (converted && state.byAi) converted.chords = next;
+        else if (state.replaced.size) state.replaced = arrange(state.analysis, $("style").value);
         update();
       });
       row.append(String(measure.id), input);
@@ -371,53 +406,61 @@ function buildChordEditor() {
 function update() {
   if (!state) return;
   const { page, layout, analysis, replaced } = state;
-  state.outputs = { original: page.canvas };
-  state.offsets = { original: 0 }; // 위쪽에 추가된 여백
+  state.outputs = {};
+  state.offsets = {}; // 위쪽에 추가된 여백
   if (analysis) {
     const chordPosition = $("position").value;
     const chords = renderScore(page, layout, analysis, { chordPosition });
     state.outputs.chords = chords.canvas;
-    state.offsets.chords = chords.top;
     if (replaced.size) {
-      const { canvas, failed, top } = renderScore(page, layout, analysis, {
+      const converted = renderScore(page, layout, analysis, {
         replaced,
         chordPosition,
         showChords: $("showChords").checked,
       });
-      state.outputs.converted = canvas;
-      state.offsets.converted = top;
-      if (failed.length && !busy) setStatus(`${failed.join(", ")}번 마디는 그리지 못해 원본을 유지했습니다.`, true);
+      state.outputs.converted = converted.canvas;
+      if (converted.failed.length && !busy) {
+        setStatus(`${converted.failed.join(", ")}번 마디는 그리지 못해 원본을 유지했습니다.`, true);
+      }
     }
   }
-  if (!state.outputs[state.view]) state.view = "original";
+  if (!state.outputs[state.view]) state.view = state.outputs.chords ? "chords" : "converted";
   draw();
 
   $("prevPage").disabled = busy || doc.index === 0;
   $("nextPage").disabled = busy || doc.index === doc.count - 1;
   const ready = !busy && layout.systems.length > 0;
-  for (const id of ["chordsBtn", "simplifyBtn", "askBtn"]) $(id).disabled = !ready;
+  for (const id of ["chordsBtn", "simplifyBtn", "askBtn", "key", "time"]) $(id).disabled = !ready;
+  $("saveBtn").disabled = busy || !state.outputs[state.view];
   for (const tab of document.querySelectorAll(".tab")) {
     tab.disabled = !state.outputs[tab.dataset.view];
-    tab.classList.toggle("active", tab.dataset.view === state.view);
+    tab.classList.toggle("active", !tab.disabled && tab.dataset.view === state.view);
   }
 }
 
-function draw() {
-  const source = state.outputs[state.view];
-  const view = $("view");
-  view.width = source.width;
-  view.height = source.height;
-  const ctx = view.getContext("2d");
+function paint(canvas, source) {
+  canvas.width = source.width;
+  canvas.height = source.height;
+  const ctx = canvas.getContext("2d");
   ctx.drawImage(source, 0, 0);
+  return ctx;
+}
+
+function draw() {
+  const ctx = paint($("originalView"), state.page.canvas);
+  const result = state.outputs[state.view];
+  $("resultView").hidden = !result;
+  $("placeholder").hidden = Boolean(result);
+  if (result) paint($("resultView"), result);
+
   if (!$("showMeasures").checked) return;
   // 확인용 표시 — 저장하는 PNG에는 포함되지 않음
-  const offset = state.offsets[state.view];
   for (const m of state.layout.measures) {
     const { treble, bass, spacing } = state.layout.systems[m.system];
     ctx.strokeStyle = ctx.fillStyle = "rgba(220, 38, 38, .8)";
-    ctx.strokeRect(m.x0, treble.top + offset, m.x1 - m.x0, bass.bottom - treble.top);
+    ctx.strokeRect(m.x0, treble.top, m.x1 - m.x0, bass.bottom - treble.top);
     ctx.font = `bold ${Math.round(spacing * 1.6)}px sans-serif`;
-    ctx.fillText(String(m.id), m.x0 + spacing * 0.3, treble.top + offset - spacing * 0.3);
+    ctx.fillText(String(m.id), m.x0 + spacing * 0.3, treble.top - spacing * 0.3);
   }
 }
 
@@ -430,7 +473,7 @@ for (const tab of document.querySelectorAll(".tab")) {
 for (const id of ["position", "showChords", "showMeasures"]) $(id).addEventListener("change", update);
 
 $("saveBtn").addEventListener("click", () => {
-  const names = { original: "원본", chords: "코드", converted: "왼손변환" };
+  const names = { chords: "코드", converted: "왼손변환" };
   state.outputs[state.view].toBlob((blob) => {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);

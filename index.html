@@ -12,7 +12,7 @@
 <body>
   <header>
     <h1>ChordsAdder</h1>
-    <p>피아노 악보 이미지를 붙여 넣으면 코드를 표시하고, 복잡한 왼손을 쉽게 바꿔 드려요.</p>
+    <p>피아노 악보를 넣으면 코드를 표시하고, 복잡한 왼손을 쉽게 바꿔 드려요.</p>
   </header>
 
   <main>
@@ -31,43 +31,38 @@
 
     <div id="workspace" hidden>
       <aside>
-        <div class="card" id="keyCard">
-          <label for="apiKey">Claude API 키</label>
-          <input id="apiKey" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false">
-          <label class="check"><input id="rememberKey" type="checkbox"> 이 브라우저에 저장</label>
-          <p class="hint">AI 기능에 필요해요. <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">키 발급받기</a> · 키는 Anthropic에만 전송되고, 사용료는 키 주인에게 청구됩니다.</p>
-        </div>
-
         <div class="card">
-          <button id="chordsBtn" class="primary">🎼 코드 표시</button>
-          <label class="check"><input id="autoChords" type="checkbox" checked> 악보를 넣으면 바로 표시</label>
+          <button id="chordsBtn" class="primary">🎼 코드 추가</button>
         </div>
 
         <div class="card">
           <label for="style">왼손 반주 모양</label>
           <select id="style">
-            <option value="코드에 맞춰 원곡 분위기에 어울리는 쉬운 반주">자동 (추천)</option>
-            <option value="부드럽게 이어지는 쉬운 아르페지오">아르페지오</option>
-            <option value="박자에 맞춰 짚는 블록 코드">블록 코드</option>
-            <option value="알베르티 베이스">알베르티 베이스</option>
-            <option value="코드의 근음만 길게 누르는 가장 쉬운 형태">근음만</option>
+            <option value="auto">자동 (추천)</option>
+            <option value="arpeggio">아르페지오</option>
+            <option value="block">블록 코드</option>
+            <option value="alberti">알베르티 베이스</option>
+            <option value="root">근음만</option>
           </select>
           <button id="simplifyBtn" class="primary">✋ 왼손 변환</button>
         </div>
 
         <div class="card">
-          <label for="prompt">AI에게 요청하기</label>
-          <textarea id="prompt" rows="4" placeholder="예) 왼손 반주를 모두 자연스럽게 아르페지오로 바꿔줘&#10;예) 5~8번 마디만 블록 코드로 해줘"></textarea>
-          <button id="askBtn">요청 보내기</button>
-          <ul id="log"></ul>
-        </div>
-
-        <div class="card">
-          <label for="position">코드 위치</label>
-          <select id="position">
-            <option value="above">악보 위</option>
-            <option value="middle">왼손 오선 위</option>
-          </select>
+          <div class="row">
+            <label for="key">조표</label>
+            <select id="key"></select>
+          </div>
+          <div class="row">
+            <label for="time">박자</label>
+            <select id="time"></select>
+          </div>
+          <div class="row">
+            <label for="position">코드 위치</label>
+            <select id="position">
+              <option value="above">악보 위</option>
+              <option value="middle">왼손 오선 위</option>
+            </select>
+          </div>
           <label class="check"><input id="showChords" type="checkbox" checked> 변환 악보에도 코드 표시</label>
           <label class="check"><input id="showMeasures" type="checkbox"> 인식한 마디 번호 보기</label>
         </div>
@@ -78,25 +73,48 @@
           <div id="chordInputs"></div>
         </details>
 
+        <details class="card" id="aiCard">
+          <summary>AI에게 요청하기 (선택)</summary>
+          <p class="hint">이 기능만 <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude API 키</a>가 필요해요. 사용료는 키 주인에게 청구되고, 키는 Anthropic에만 전송됩니다.</p>
+          <input id="apiKey" type="password" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" aria-label="Claude API 키">
+          <label class="check"><input id="rememberKey" type="checkbox"> 이 브라우저에 저장</label>
+          <textarea id="prompt" rows="4" placeholder="예) 왼손 반주를 모두 자연스럽게 아르페지오로 바꿔줘&#10;예) 5~8번 마디만 블록 코드로 해줘"></textarea>
+          <button id="askBtn">요청 보내기</button>
+          <ul id="log"></ul>
+        </details>
+
         <button id="newBtn" class="link">다른 악보 넣기</button>
       </aside>
 
-      <section class="viewer">
+      <div class="viewer">
         <div class="toolbar">
-          <nav>
-            <button data-view="original" class="tab">원본</button>
-            <button data-view="chords" class="tab" disabled>코드 악보</button>
-            <button data-view="converted" class="tab" disabled>왼손 변환 악보</button>
-          </nav>
           <div id="pager" class="pager" hidden>
             <button id="prevPage" aria-label="이전 쪽">◀</button>
             <span id="pageLabel"></span>
             <button id="nextPage" aria-label="다음 쪽">▶</button>
           </div>
-          <button id="saveBtn">PNG 저장</button>
+          <button id="saveBtn" class="primary save" disabled>💾 변환 악보 저장하기</button>
         </div>
-        <div class="paper"><canvas id="view"></canvas></div>
-      </section>
+        <div class="panes">
+          <section class="pane">
+            <div class="pane-head"><h2>원본</h2></div>
+            <div class="paper"><canvas id="originalView"></canvas></div>
+          </section>
+          <section class="pane">
+            <div class="pane-head">
+              <h2>편집본</h2>
+              <nav>
+                <button data-view="chords" class="tab" disabled>코드 악보</button>
+                <button data-view="converted" class="tab" disabled>왼손 변환</button>
+              </nav>
+            </div>
+            <div class="paper">
+              <p id="placeholder">왼쪽의 <b>코드 추가</b> 또는 <b>왼손 변환</b>을 누르면 여기에 나타납니다.</p>
+              <canvas id="resultView" hidden></canvas>
+            </div>
+          </section>
+        </div>
+      </div>
     </div>
   </main>
 

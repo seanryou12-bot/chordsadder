@@ -9,10 +9,10 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", "Malgun Gothic", sans-serif; }
-header { padding: 20px 24px 0; max-width: 1400px; margin: 0 auto; }
+header { padding: 20px 24px 0; }
 h1 { margin: 0; font-size: 24px; }
 header p { margin: 4px 0 0; color: var(--muted); }
-main { max-width: 1400px; margin: 0 auto; padding: 20px 24px; }
+main { padding: 20px 24px; }
 
 .drop {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
@@ -23,11 +23,12 @@ main { max-width: 1400px; margin: 0 auto; padding: 20px 24px; }
 .drop span { color: var(--muted); }
 .drop:hover, .drop:focus-visible, .drop.over { border-color: var(--accent); }
 
-#workspace { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 16px; align-items: start; }
+#workspace { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 16px; align-items: start; }
 aside { display: flex; flex-direction: column; gap: 12px; }
 .card { display: flex; flex-direction: column; gap: 8px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 label { font-weight: 600; }
-#keyCard.need { border: 2px solid #d92d20; background: #fff6f5; }
+.row { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: center; gap: 8px; }
+details.card[open] > summary { margin-bottom: 4px; }
 .check { font-weight: 400; display: flex; gap: 8px; align-items: center; }
 button, select, textarea, input[type="text"], input[type="password"] {
   font: inherit; color: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff;
@@ -49,8 +50,14 @@ summary { cursor: pointer; font-weight: 600; }
 .chord-row input { width: 100%; padding: 4px 8px; }
 
 .viewer { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
-.toolbar { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.save { margin-left: auto; padding: 10px 20px; }
+.panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.pane-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 40px; margin-bottom: 6px; }
+h2 { margin: 0; font-size: 16px; }
 nav { display: flex; gap: 6px; }
+.tab { padding: 4px 10px; }
+#placeholder { margin: 0; padding: 60px 20px; text-align: center; color: var(--muted); }
 .pager { display: flex; align-items: center; gap: 8px; }
 .tab.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .load-error { padding: 12px; margin-bottom: 10px; border-radius: 8px; background: #fdecec; color: #a31616; opacity: 0; animation: appear 0s 2s forwards; }
@@ -58,8 +65,11 @@ nav { display: flex; gap: 6px; }
 #status { padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; background: #eef2ff; }
 #status.error { background: #fdecec; color: #a31616; }
 .paper { overflow: auto; border: 1px solid var(--line); background: #fff; }
-#view { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.paper canvas { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 
+@media (max-width: 1100px) {
+  .panes { grid-template-columns: 1fr; }
+}
 @media (max-width: 800px) {
   #workspace { grid-template-columns: 1fr; }
 }

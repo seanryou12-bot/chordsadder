@@ -221,7 +221,7 @@ function placeChords(ctx, page, layout, measures, mappers, position) {
       for (const chord of measures.get(m.id)?.chords ?? []) {
         const text = pretty(chord.symbol);
         const width = ctx.measureText(text).width;
-        const x = Math.max(mappers.get(m.id)(chord.beat) - sp * 0.6, prevRight);
+        const x = Math.max(chord.x ?? mappers.get(m.id)(chord.beat) - sp * 0.6, prevRight);
         prevRight = x + width + sp * 0.5;
         labels.push({ text, x, width });
       }
