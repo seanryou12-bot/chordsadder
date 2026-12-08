@@ -1,11 +1,13 @@
 import { prepare, detectLayout } from "./detect.js";
 import { renderScore } from "./render.js";
+import { openPdf, renderPdfPage } from "./pdf.js";
 import { analyze, transform, setApiKey, errorMessage, UserError } from "./ai.js";
 
 const $ = (id) => document.getElementById(id);
 $("loadError").remove();
 
-let state = null; // 현재 악보
+let doc = null; // 넣은 파일: { name, pdf, count, index, states }
+let state = null; // 지금 보고 있는 쪽
 let busy = false;
 
 const newState = (page, layout) => ({
@@ -16,45 +18,98 @@ const newState = (page, layout) => ({
   replaced: new Map(), // 변환된 마디
   view: "original",
   outputs: {}, // 렌더 결과 캔버스
+  log: [], // AI 요청 기록
 });
 
 // ------------------------------------------------------------ 이미지 넣기
 
 const CAPTURE_TIP = "악보를 화면 캡처(Win+Shift+S)한 뒤 Ctrl+V로 붙여 넣어 주세요.";
 
-async function load(file) {
-  if (busy) return setStatus("AI가 작업 중입니다. 끝난 뒤에 새 악보를 넣어 주세요.", true);
-  if (file.type === "application/pdf" || /.pdf$/i.test(file.name)) {
-    return setStatus(`PDF는 바로 넣을 수 없어요. ${CAPTURE_TIP}`, true);
+/** 그림(비트맵·캔버스)에서 오선을 찾아 한 쪽의 작업 상태를 만든다. */
+function analyzeImage(image) {
+  let page = prepare(image);
+  let layout = detectLayout(page);
+  // 너무 작은 이미지는 확대해서 새 음표가 또렷하게 그려지도록 함
+  const spacing = layout.systems[0]?.spacing ?? 0;
+  if (spacing < 11 && image.width < 2400) {
+    const scaled = prepare(image, spacing ? Math.min(3, Math.ceil(14 / spacing)) : 2);
+    const scaledLayout = detectLayout(scaled);
+    if (scaledLayout.systems.length >= layout.systems.length) [page, layout] = [scaled, scaledLayout];
   }
-  setStatus("");
+  return newState(page, layout);
+}
+
+async function load(file) {
+  if (busy) return setStatus("작업 중입니다. 끝난 뒤에 새 악보를 넣어 주세요.", true);
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  busy = true;
+  setStatus(isPdf ? "PDF 여는 중…" : "");
   try {
-    const bitmap = await createImageBitmap(file);
-    let page = prepare(bitmap);
-    let layout = detectLayout(page);
-    // 너무 작은 이미지는 확대해서 새 음표가 또렷하게 그려지도록 함
-    const spacing = layout.systems[0]?.spacing ?? 0;
-    if (spacing < 11 && bitmap.width < 2400) {
-      const scaled = prepare(bitmap, spacing ? Math.min(3, Math.ceil(14 / spacing)) : 2);
-      const scaledLayout = detectLayout(scaled);
-      if (scaledLayout.systems.length >= layout.systems.length) [page, layout] = [scaled, scaledLayout];
+    const name = file.name.replace(/\.[^.]+$/, "") || "악보";
+    let next;
+    if (isPdf) {
+      const pdf = await openPdf(file);
+      next = { name, pdf, count: pdf.numPages, index: 0, states: [] };
+    } else {
+      const bitmap = await createImageBitmap(file);
+      next = { name: "악보", pdf: null, count: 1, index: 0, states: [analyzeImage(bitmap)] };
     }
-    state = newState(page, layout);
-    $("drop").hidden = true;
-    $("workspace").hidden = false;
-    $("log").replaceChildren();
-    $("editor").hidden = true;
-    if (!layout.systems.length) {
-      setStatus("오선(큰보표)을 찾지 못했습니다. 기울어지지 않은 선명한 피아노 악보 이미지를 넣어 주세요.", true);
-    } else if (layout.staveCount % 2) {
-      setStatus("오선 수가 홀수입니다. 두 줄(오른손·왼손)이 모두 보이도록 잘라 주세요.", true);
-    }
-    update();
+    await showPage(0, next);
   } catch (error) {
     console.error(error);
-    setStatus(`이 파일은 이미지로 읽을 수 없어요. ${CAPTURE_TIP}`, true);
+    if (error.name === "PasswordException") setStatus("암호가 걸린 PDF는 열 수 없어요. 암호를 해제한 뒤 넣어 주세요.", true);
+    else if (isPdf) setStatus(`PDF를 읽지 못했습니다. ${CAPTURE_TIP}`, true);
+    else setStatus(`이 파일은 이미지로 읽을 수 없어요. ${CAPTURE_TIP}`, true);
+  } finally {
+    busy = false;
+    update();
   }
 }
+
+/** target 문서의 index쪽을 화면에 연다. (처음 여는 쪽은 PDF에서 그림) */
+async function showPage(index, target = doc) {
+  if (!target.states[index]) {
+    setStatus(`${index + 1}쪽 불러오는 중…`);
+    target.states[index] = analyzeImage(await renderPdfPage(target.pdf, index));
+  }
+  if (doc && doc !== target) doc.pdf?.loadingTask.destroy();
+  doc = target;
+  doc.index = index;
+  state = doc.states[index];
+
+  $("drop").hidden = true;
+  $("workspace").hidden = false;
+  $("pager").hidden = doc.count < 2;
+  $("pageLabel").textContent = `${index + 1} / ${doc.count}쪽`;
+  $("log").replaceChildren(...state.log);
+  if (state.analysis) buildChordEditor();
+  else $("editor").hidden = true;
+
+  const { layout } = state;
+  if (!layout.systems.length) {
+    setStatus("오선(큰보표)을 찾지 못했습니다. 기울어지지 않은 선명한 피아노 악보를 넣어 주세요.", true);
+  } else if (layout.staveCount % 2) {
+    setStatus("오선 수가 홀수입니다. 두 줄(오른손·왼손)이 모두 보이도록 잘라 주세요.", true);
+  } else setStatus("");
+}
+
+async function turnPage(step) {
+  const index = doc.index + step;
+  if (busy || index < 0 || index >= doc.count) return;
+  busy = true;
+  update();
+  try {
+    await showPage(index);
+  } catch (error) {
+    console.error(error);
+    setStatus(`${index + 1}쪽을 열지 못했습니다.`, true);
+  } finally {
+    busy = false;
+    update();
+  }
+}
+$("prevPage").addEventListener("click", () => turnPage(-1));
+$("nextPage").addEventListener("click", () => turnPage(1));
 
 /** 붙여넣기·끌어놓기 데이터에서 파일 꺼내기 */
 function fileFrom(data) {
@@ -94,7 +149,8 @@ $("file").addEventListener("change", (e) => {
 });
 $("newBtn").addEventListener("click", () => {
   if (busy) return;
-  state = null;
+  doc.pdf?.loadingTask.destroy();
+  doc = state = null;
   setStatus("");
   $("workspace").hidden = true;
   $("drop").hidden = false;
@@ -238,6 +294,7 @@ $("askBtn").addEventListener("click", () => {
     const request = document.createElement("b");
     request.textContent = instruction;
     item.append(request, message);
+    state.log.unshift(item);
     $("log").prepend(item);
     $("prompt").value = "";
     return message;
@@ -304,6 +361,8 @@ function update() {
   if (!state.outputs[state.view]) state.view = "original";
   draw();
 
+  $("prevPage").disabled = busy || doc.index === 0;
+  $("nextPage").disabled = busy || doc.index === doc.count - 1;
   const ready = !busy && layout.systems.length > 0;
   for (const id of ["chordsBtn", "simplifyBtn", "askBtn"]) $(id).disabled = !ready;
   for (const tab of document.querySelectorAll(".tab")) {
@@ -344,7 +403,8 @@ $("saveBtn").addEventListener("click", () => {
   state.outputs[state.view].toBlob((blob) => {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `악보_${names[state.view]}.png`;
+    const page = doc.count > 1 ? `_${doc.index + 1}쪽` : "";
+    link.download = `${doc.name}${page}_${names[state.view]}.png`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }, "image/png");

@@ -279,13 +279,14 @@ export function renderScore(page, layout, analysis, { replaced = new Map(), show
     mappers.set(m.id, xOf);
     if (!replaced.has(m.id)) continue;
 
-    const backup = ctx.getImageData(0, 0, work.width, work.height);
+    const bandTop = Math.max(0, system.bandTop);
+    const backup = ctx.getImageData(0, bandTop, work.width, system.bandBottom - bandTop + 1);
     try {
       eraseLeftHand(ctx, page, system, start, m.x1);
       drawLeftHand(ctx, system, data, xOf, start, m.x1, analysis);
     } catch (error) {
       console.error(`${m.id}번 마디를 그리지 못했습니다`, error);
-      ctx.putImageData(backup, 0, 0);
+      ctx.putImageData(backup, 0, bandTop);
       failed.push(m.id);
     }
   }

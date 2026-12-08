@@ -50,6 +50,7 @@ summary { cursor: pointer; font-weight: 600; }
 .viewer { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
 .toolbar { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 nav { display: flex; gap: 6px; }
+.pager { display: flex; align-items: center; gap: 8px; }
 .tab.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .load-error { padding: 12px; margin-bottom: 10px; border-radius: 8px; background: #fdecec; color: #a31616; opacity: 0; animation: appear 0s 2s forwards; }
 @keyframes appear { to { opacity: 1; } }

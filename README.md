@@ -6,7 +6,7 @@
 
 ## 사용법
 
-1. 악보 이미지를 `Ctrl+V`로 붙여 넣습니다 (끌어다 놓기, 파일 선택도 가능).
+1. 악보 이미지를 `Ctrl+V`로 붙여 넣거나, 이미지·PDF 파일을 끌어다 놓습니다. 여러 쪽 PDF는 ◀ ▶로 넘기며 쪽마다 작업합니다.
 2. 왼쪽에 [Claude API 키](https://platform.claude.com/settings/keys)를 입력합니다.
 3. **코드 표시** — 왼손을 기준으로 코드를 읽어 악보에 적습니다. 틀린 코드는 "코드 직접 고치기"에서 수정합니다.
 4. **왼손 변환** — 반주 모양(아르페지오, 블록 코드 등)을 고르고 누릅니다.
@@ -31,5 +31,6 @@ AI의 악보 판독은 틀릴 수 있으니 결과를 원본과 비교해 주세
 | `ai.js` | Claude에게 악보 판독·편곡 요청 |
 | `detect.js` | 오선·마디선·음표 위치를 픽셀에서 찾기 |
 | `render.js` | 원본 위에 코드와 새 왼손 그리기 |
+| `pdf.js` | PDF를 쪽별 이미지로 변환 |
 | `app.js` | 화면 동작 |
-| `vendor/` | [VexFlow](https://www.vexflow.com), Anthropic SDK (`npm run vendor`로 다시 생성) |
+| `vendor/` | [VexFlow](https://www.vexflow.com), [PDF.js](https://mozilla.github.io/pdf.js/), Anthropic SDK (`npm run vendor`로 SDK 다시 생성) |
