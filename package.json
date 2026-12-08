@@ -1,0 +1,15 @@
+{
+  "name": "chordsadder",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "피아노 악보 이미지에 코드를 표시하고 왼손을 단순하게 바꿔주는 웹사이트",
+  "scripts": {
+    "vendor": "esbuild vendor/anthropic.entry.js --bundle --format=esm --platform=browser --minify --outfile=vendor/anthropic.js"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
+    "esbuild": "^0.25.0",
+    "vexflow": "^4.2.5"
+  }
+}
