@@ -59,6 +59,39 @@ function fillHoles(ink, w, h, sp, y0, suspects) {
   for (const p of fill) ink[p] = 1;
 }
 
+/**
+ * 아르페지오 물결 기호(세로로 긴 굵은 물결)를 지운다.
+ * 기둥은 가늘고, 음표머리는 한 곳만 굵고, 임시표는 획이 가늘어서 구별된다.
+ */
+function removeWavyLines(ink, w, h, sp) {
+  const seen = new Uint8Array(w * h);
+  for (let start = 0; start < ink.length; start++) {
+    if (!ink[start] || seen[start]) continue;
+    const pixels = [start];
+    seen[start] = 1;
+    let minX = w, maxX = 0, minY = h, maxY = 0;
+    for (let k = 0; k < pixels.length; k++) {
+      const p = pixels[k], px = p % w, py = (p / w) | 0;
+      minX = Math.min(minX, px); maxX = Math.max(maxX, px);
+      minY = Math.min(minY, py); maxY = Math.max(maxY, py);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = px + dx, ny = py + dy, n = ny * w + nx;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h || seen[n] || !ink[n]) continue;
+          seen[n] = 1;
+          pixels.push(n);
+        }
+      }
+    }
+    const cw = maxX - minX + 1, ch = maxY - minY + 1;
+    if (ch < sp * 2.5 || ch > sp * 7 || cw > sp * 1.15 || cw < sp * 0.5) continue;
+    const rows = new Uint16Array(ch);
+    for (const p of pixels) rows[((p / w) | 0) - minY]++;
+    const thick = rows.filter((n) => n >= sp * 0.3).length / ch;
+    if (thick >= 0.7) for (const p of pixels) ink[p] = 0;
+  }
+}
+
 function region(page, system) {
   const sp = system.spacing;
   const y0 = Math.max(0, Math.round(system.treble.top - sp * 6));
@@ -67,6 +100,7 @@ function region(page, system) {
   const ink = page.dark.slice(y0 * w, (y1 + 1) * w);
   const suspects = [];
   fillHoles(ink, w, h, sp, y0, suspects);
+  removeWavyLines(ink, w, h, sp);
   for (const staff of [system.treble, system.bass]) {
     const maxRun = staff.thickness + 1;
     for (const line of staff.lines) {
@@ -409,7 +443,7 @@ export function nameChord(bass, treble, fifths) {
   }
   let symbol = noteName(best.root, spellings, fifths) + best.suffix;
   if (low.pc !== best.root && best.tones.includes(low.pc)) symbol += `/${low.name}`;
-  return { symbol, foreign: best.foreign, margin: best.score - (second?.score ?? -9), count: bass.length };
+  return { symbol, score: best.score, foreign: best.foreign, margin: best.score - (second?.score ?? -9), count: bass.length };
 }
 
 // ------------------------------------------------------------ 전체
@@ -460,6 +494,59 @@ function readNotes(page, img, staff, from, to, clef, fifths) {
  * @param options { keyFifths, time: "4/4" } — 없으면 악보에서 읽음
  * @returns AI 판독 결과와 같은 모양의 데이터
  */
+/**
+ * 왼손 음들을 세로줄(같이 치는 음)로 묶고, 코드가 바뀌는 곳에서 나눈다.
+ * 한 코드가 되도록 많은 음을 설명하는 분할 중 가장 좋은 것을 동적 계획법으로 찾는다.
+ */
+function splitChords(bass, treble, fifths, sp) {
+  if (!bass.length) return [];
+  const columns = [];
+  for (const note of [...bass].sort((a, b) => a.x - b.x)) {
+    const last = columns.at(-1);
+    if (last && note.x - last.x1 <= sp * 0.9) {
+      last.notes.push(note);
+      last.x1 = note.x;
+    } else columns.push({ x0: note.x, x1: note.x, notes: [note] });
+  }
+  const spanOf = (i, j) => {
+    const notes = columns.slice(i, j).flatMap((c) => c.notes);
+    const x0 = columns[i].x0, x1 = columns[j - 1].x1;
+    const support = treble.filter((n) => n.x >= x0 - sp * 0.5 && n.x <= x1 + sp * 0.5);
+    const chord = nameChord(notes, support, fifths);
+    return { notes, chord, x: x0, value: chord.score * notes.length, pcs: new Set(notes.map((n) => n.pc)).size };
+  };
+  const n = columns.length;
+  const cache = new Map();
+  const get = (i, j) => cache.get(i * 100 + j) ?? (cache.set(i * 100 + j, spanOf(i, j)), cache.get(i * 100 + j));
+  const PENALTY = 7;
+  // best[k] = 앞 k개 세로줄을 나눈 최고 점수
+  const best = [{ value: 0, cut: -1, count: 0 }];
+  for (let k = 1; k <= n; k++) {
+    let top = null;
+    for (let i = 0; i < k; i++) {
+      if (!best[i]) continue;
+      const seg = get(i, k);
+      // 두 번째 이후 조각은 서로 다른 음이름 3개 이상이어야 코드로 인정
+      if (i > 0 && seg.pcs < 3) continue;
+      if (best[i].count >= 4) continue;
+      const value = best[i].value + seg.value - (i > 0 ? PENALTY : 0);
+      if (!top || value > top.value) top = { value, cut: i, count: best[i].count + 1 };
+    }
+    best[k] = top;
+  }
+  // 첫 조각도 3음 이상이 아니면 나누지 않고 통째로 하나의 코드
+  const result = [];
+  for (let k = n; k > 0; k = best[k].cut) result.unshift(get(best[k].cut, k));
+  if (result.length > 1 && result[0].pcs < 3) return [get(0, n)];
+  // 같은 코드가 이어지면 합친다
+  const merged = [];
+  for (const seg of result) {
+    if (merged.at(-1)?.chord.symbol === seg.chord.symbol) merged.at(-1).notes.push(...seg.notes);
+    else merged.push(seg);
+  }
+  return merged;
+}
+
 export function recognize(page, layout, options = {}) {
   if (!layout.systems.length) return { keyFifths: 0, timeNum: 4, timeDen: 4, timeSignatureVisible: false, measures: [] };
   const regions = layout.systems.map((system) => {
@@ -486,22 +573,20 @@ export function recognize(page, layout, options = {}) {
     const bass = readNotes(page, img, system.bass, start, m.x1, clef, keyFifths);
     const treble = readNotes(page, img, system.treble, start, m.x1, "treble", keyFifths);
 
+    const segments = splitChords(bass, treble, keyFifths, system.spacing);
+    const span = Math.max(1, m.x1 - start);
+    let lastBeat = -1;
     const chords = [];
-    const add = (chord, beat, notes) => {
-      if (chord) chords.push({ symbol: chord.symbol, beat, x: Math.max(start, Math.min(...notes.map((n) => n.x)) - system.spacing * 0.7) });
-    };
-    const whole = nameChord(bass, treble, keyFifths);
-    // 확신이 낮은 이유: 비슷한 후보가 있음 / 코드에 안 맞는 음이 많음 / 음이 너무 적음 / 잉크는 많은데 음표를 못 찾음
+    segments.forEach((seg, i) => {
+      // 음의 가로 위치를 박자로 환산 (가장 가까운 박)
+      let beat = i === 0 ? 0 : Math.round(((seg.x - start) / span) * length);
+      if (beat <= lastBeat || beat >= length) return; // 너무 가까운 변화는 앞 코드에 흡수
+      lastBeat = beat;
+      chords.push({ symbol: seg.chord.symbol, beat, x: Math.max(start, seg.x - system.spacing * 0.7) });
+    });
     const unexplained = !bass.length && inkIn(img, system.bass, start, m.x1) > system.spacing ** 2 * 3;
-    const middle = (start + m.x1) / 2 - system.spacing * 0.5;
-    const halves = [bass.filter((n) => n.x < middle), bass.filter((n) => n.x >= middle)];
-    const named = halves.map((half, i) => nameChord(half, treble.filter((n) => (n.x < middle) === (i === 0)), keyFifths));
-    const split = named[0] && named[1] && named[0].symbol.split("/")[0] !== named[1].symbol.split("/")[0] &&
-      whole.foreign > 0.12 && named.every((c) => c.foreign < 0.1);
-    if (split) halves.forEach((half, i) => add(named[i], (length / 2) * i, half));
-    else add(whole, 0, bass);
-    const doubtful = whole
-      ? (split ? named : [whole]).some((c, i) => c.margin < 1.4 || c.foreign > 0.08 || new Set((split ? halves[i] : bass).map((n) => n.pc)).size < 2)
+    const doubtful = segments.length
+      ? segments.some((seg) => seg.chord.margin < 1.4 || seg.chord.foreign > 0.08 || new Set(seg.notes.map((n) => n.pc)).size < 2)
       : unexplained;
 
     // 첫 마디가 유난히 좁으면 못갖춘마디

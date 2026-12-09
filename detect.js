@@ -165,23 +165,38 @@ function findBarlines(page, treble, bass) {
   const sp = treble.spacing;
   const xs = [];
   const from = Math.max(1, treble.x0 - 2), to = Math.min(page.width - 2, treble.x1 + 2);
+  // 마디선은 오선 끝(맨 위 줄·맨 아래 줄)에서 딱 멈춘다. 높은 음의 기둥은 오선 밖의 음표머리까지 이어진다.
+  const endsAtStaff = (x) => {
+    const gap = Math.max(2, Math.round(sp * 0.3));
+    for (const [edge, dir] of [[treble.top, -1], [bass.bottom, 1]]) {
+      for (let d = gap; d <= gap + Math.round(sp * 0.5); d++) {
+        const i = Math.round(edge + dir * d) * page.width + x;
+        if (page.dark[i] || page.dark[i - 1] || page.dark[i + 1]) return false;
+      }
+    }
+    return true;
+  };
   for (let x = from; x <= to; x++) {
     if (columnCoverage(page, x, treble.top, treble.bottom) >= 0.98 &&
-        columnCoverage(page, x, bass.top, bass.bottom) >= 0.98) xs.push(x);
+        columnCoverage(page, x, bass.top, bass.bottom) >= 0.98 && endsAtStaff(x)) xs.push(x);
   }
   const groups = [];
   for (const x of xs) {
     const last = groups.at(-1);
-    if (last && x - last.x1 <= sp * 1.6) last.x1 = x;
+    if (last && x - last.x1 <= sp * 3.2) last.x1 = x; // 이중 마디선은 하나로
     else groups.push({ x0: x, x1: x });
   }
   // 맨 왼쪽 연결선·박자표 구간은 제외하고, 양옆이 비어 있는 것만 마디선으로 인정
   const side = Math.max(2, Math.round(sp * 0.45));
+  // 박자표 숫자(4/4 등)가 마디선처럼 보이는 건 줄 맨 앞 부분뿐이라, 거기서만 양옆을 확인한다.
+  // (그 뒤에서는 아르페지오 물결·임시표가 마디선에 바싹 붙어 있어도 마디선으로 인정)
   const bars = groups.filter(
     (g) =>
-      g.x0 > treble.x0 + sp * 10 &&
-      sideInk(page, g.x0 - side, [treble, bass]) < 0.2 &&
-      sideInk(page, Math.min(page.width - 1, g.x1 + side), [treble, bass]) < 0.2,
+      g.x0 > treble.x0 + sp * 5 &&
+      (g.x0 > treble.x0 + sp * 17 ||
+        (g.x0 > treble.x0 + sp * 10 &&
+          sideInk(page, g.x0 - side, [treble, bass]) < 0.2 &&
+          sideInk(page, Math.min(page.width - 1, g.x1 + side), [treble, bass]) < 0.2)),
   );
   const last = bars.at(-1);
   if (!last || treble.x1 - last.x1 > sp * 4) bars.push({ x0: treble.x1, x1: treble.x1 });
