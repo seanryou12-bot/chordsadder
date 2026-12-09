@@ -47,6 +47,8 @@ summary { cursor: pointer; font-weight: 600; }
 .hint { margin: 0; color: var(--muted); font-size: 13px; }
 #chordInputs { max-height: 320px; overflow: auto; }
 .chord-row { display: grid; grid-template-columns: 34px 1fr; align-items: center; gap: 6px; margin-bottom: 6px; font-weight: 400; }
+.chord-row.doubt { color: #b45309; font-weight: 700; }
+.chord-row.doubt input { border-color: #d97706; background: #fffbeb; }
 .chord-row input { width: 100%; padding: 4px 8px; }
 
 .viewer { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }

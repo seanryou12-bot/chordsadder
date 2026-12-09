@@ -1,5 +1,61 @@
 // 악보 이미지의 위치 정보(오선, 마디선, 음표 위치)를 픽셀에서 직접 찾습니다.
 
+/**
+ * 스캔·캡처가 살짝 기울어진 경우 오선이 수평이 되도록 돌린다.
+ * 오선처럼 긴 가로줄이 많을수록 가로 방향 합계가 뾰족해지는 성질을 이용.
+ */
+export function deskew(image) {
+  const scale = Math.min(1, 1100 / image.width);
+  const w = Math.round(image.width * scale), h = Math.round(image.height * scale);
+  const small = document.createElement("canvas");
+  small.width = w;
+  small.height = h;
+  const sctx = small.getContext("2d", { willReadFrequently: true });
+  sctx.fillStyle = "#fff";
+  sctx.fillRect(0, 0, w, h);
+  sctx.drawImage(image, 0, 0, w, h);
+  const { data } = sctx.getImageData(0, 0, w, h);
+  const xs = [], ys = [];
+  for (let i = 0; i < w * h; i++) {
+    if ((data[i * 4] * 299 + data[i * 4 + 1] * 587 + data[i * 4 + 2] * 114) / 1000 < 215) {
+      xs.push(i % w);
+      ys.push((i / w) | 0);
+    }
+  }
+  const hist = new Float64Array(h + w + 4);
+  const score = (degrees) => {
+    const t = Math.tan((degrees * Math.PI) / 180);
+    hist.fill(0);
+    for (let i = 0; i < xs.length; i++) hist[Math.round(ys[i] - xs[i] * t + w)]++;
+    let sum = 0;
+    for (const v of hist) sum += v * v;
+    return sum;
+  };
+  let best = 0, bestScore = score(0);
+  const search = (center, range, step) => {
+    for (let a = center - range; a <= center + range + 1e-9; a += step) {
+      const s = score(a);
+      if (s > bestScore * 1.0005) [best, bestScore] = [a, s];
+    }
+  };
+  search(0, 2, 0.1);
+  const coarse = best;
+  search(coarse, 0.1, 0.01);
+  if (Math.abs(best) < 0.04) return { image, angle: 0 };
+
+  const canvas = document.createElement("canvas");
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingQuality = "high";
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((-best * Math.PI) / 180);
+  ctx.drawImage(image, -image.width / 2, -image.height / 2);
+  return { image: canvas, angle: best };
+}
+
 /** 이미지를 작업용 캔버스로 만들고 흑백 이진 데이터를 만든다. */
 export function prepare(image, scale = 1) {
   const canvas = document.createElement("canvas");

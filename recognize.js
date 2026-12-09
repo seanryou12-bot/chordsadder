@@ -17,7 +17,7 @@ const mod = (n, m) => ((n % m) + m) % m;
  * 2분·온음표의 타원형 구멍을 메운다. 오선에 걸려 둘로 나뉜 구멍도 각각 메워짐.
  * 올림표·제자리표(양쪽 획이 위아래로 뻗음), 좁은 내림표 구멍, 네모난 칸은 제외.
  */
-function fillHoles(ink, w, h, sp) {
+function fillHoles(ink, w, h, sp, y0, suspects) {
   const seen = new Uint8Array(w * h);
   const get = (x, y) => (x >= 0 && y >= 0 && x < w && y < h ? ink[y * w + x] : 0);
   const long = (x, y, dir) => {
@@ -52,7 +52,8 @@ function fillHoles(ink, w, h, sp) {
     const near = Math.round(sp * 0.25);
     const leftUp = side(minX - near, minX - 1, -1), leftDown = side(minX - near, minX - 1, 1);
     const rightUp = side(maxX + 1, maxX + near, -1), rightDown = side(maxX + 1, maxX + near, 1);
-    if ((leftUp && rightDown) || (rightUp && leftDown)) continue;
+    // 올림표·제자리표처럼 보이면 일단 메우되 기록: 맞닿아 쌓인 2분·온음표 화음과 구별은 나중에
+    if ((leftUp && rightDown) || (rightUp && leftDown)) suspects.push({ x0: minX, x1: maxX, y: cy + y0 });
     fill.push(...pixels);
   }
   for (const p of fill) ink[p] = 1;
@@ -64,7 +65,8 @@ function region(page, system) {
   const y1 = Math.min(page.height - 1, Math.round(system.bass.bottom + sp * 6));
   const w = page.width, h = y1 - y0 + 1;
   const ink = page.dark.slice(y0 * w, (y1 + 1) * w);
-  fillHoles(ink, w, h, sp);
+  const suspects = [];
+  fillHoles(ink, w, h, sp, y0, suspects);
   for (const staff of [system.treble, system.bass]) {
     const maxRun = staff.thickness + 1;
     for (const line of staff.lines) {
@@ -78,7 +80,7 @@ function region(page, system) {
     }
   }
   const at = (x, y) => (x >= 0 && x < w && y >= y0 && y <= y1 ? ink[(y - y0) * w + x] : 0);
-  return { at, y0, y1, width: w };
+  return { at, y0, y1, width: w, suspects };
 }
 
 const stepY = (staff, step) => staff.bottom - (step * staff.spacing) / 2;
@@ -380,7 +382,7 @@ export function nameChord(bass, treble, fifths) {
   const tonic = mod(fifths * 7, 12);
   const scale = new Set(SEMITONE.map((s) => mod(tonic + s, 12)));
 
-  let best = null;
+  let best = null, second = null;
   for (let root = 0; root < 12; root++) {
     for (const [suffix, intervals, penalty] of QUALITIES) {
       const tones = intervals.map((i) => mod(root + i, 12));
@@ -400,15 +402,24 @@ export function nameChord(bass, treble, fifths) {
       if (!weight[root]) score -= 0.8;
       if (root === low.pc) score += 0.7;
       if (tones.every((pc) => scale.has(pc))) score += 0.35;
-      if (!best || score > best.score) best = { score, root, suffix, tones, foreign: 1 - inside / total };
+      const candidate = { score, root, suffix, tones, foreign: 1 - inside / total };
+      if (!best || score > best.score) [best, second] = [candidate, best];
+      else if (!second || score > second.score) second = candidate;
     }
   }
   let symbol = noteName(best.root, spellings, fifths) + best.suffix;
   if (low.pc !== best.root && best.tones.includes(low.pc)) symbol += `/${low.name}`;
-  return { symbol, foreign: best.foreign };
+  return { symbol, foreign: best.foreign, margin: best.score - (second?.score ?? -9), count: bass.length };
 }
 
 // ------------------------------------------------------------ 전체
+
+function inkIn(img, staff, x0, x1) {
+  let count = 0;
+  const top = Math.round(staff.top - staff.spacing * 3), bottom = Math.round(staff.bottom + staff.spacing * 3);
+  for (let y = top; y <= bottom; y++) for (let x = Math.round(x0); x <= x1; x++) count += img.at(x, y);
+  return count;
+}
 
 function readNotes(page, img, staff, from, to, clef, fifths) {
   const found = filledHeads(img, page, staff, from, to).filter((head) => hasLedger(img, page, head.x, staff, head.step));
@@ -418,6 +429,14 @@ function readNotes(page, img, staff, from, to, clef, fifths) {
     if (!heads.some((o) => Math.abs(o.step - head.step) <= 1 && Math.abs(o.x - head.x) < staff.spacing * 0.8)) heads.push(head);
   }
   heads.sort((a, b) => a.x - b.x);
+  // 올림표 구멍을 메워서 생긴 가짜 음표: 바로 오른쪽(0.5~2칸)에 진짜 음표가 따라붙는다
+  const sp = staff.spacing;
+  const isAccidental = (head) => {
+    const y = stepY(staff, head.step);
+    const hole = img.suspects.find((s) => head.x >= s.x0 - sp * 0.6 && head.x <= s.x1 + sp * 0.6 && Math.abs(s.y - y) < sp * 0.85);
+    return hole && heads.some((o) => o !== head && o.x - head.x > sp * 0.5 && o.x - head.x < sp * 2.1 && Math.abs(o.step - head.step) <= 1);
+  };
+  for (let i = heads.length - 1; i >= 0; i--) if (isAccidental(heads[i])) heads.splice(i, 1);
   const bottomIndex = clef === "bass" ? 2 * 7 + 4 : 4 * 7 + 2; // G2, E4
   const altered = new Map(); // 마디 안에서 임시표 유지
   const notes = [];
@@ -442,6 +461,7 @@ function readNotes(page, img, staff, from, to, clef, fifths) {
  * @returns AI 판독 결과와 같은 모양의 데이터
  */
 export function recognize(page, layout, options = {}) {
+  if (!layout.systems.length) return { keyFifths: 0, timeNum: 4, timeDen: 4, timeSignatureVisible: false, measures: [] };
   const regions = layout.systems.map((system) => {
     return region(page, system);
   });
@@ -471,6 +491,8 @@ export function recognize(page, layout, options = {}) {
       if (chord) chords.push({ symbol: chord.symbol, beat, x: Math.max(start, Math.min(...notes.map((n) => n.x)) - system.spacing * 0.7) });
     };
     const whole = nameChord(bass, treble, keyFifths);
+    // 확신이 낮은 이유: 비슷한 후보가 있음 / 코드에 안 맞는 음이 많음 / 음이 너무 적음 / 잉크는 많은데 음표를 못 찾음
+    const unexplained = !bass.length && inkIn(img, system.bass, start, m.x1) > system.spacing ** 2 * 3;
     const middle = (start + m.x1) / 2 - system.spacing * 0.5;
     const halves = [bass.filter((n) => n.x < middle), bass.filter((n) => n.x >= middle)];
     const named = halves.map((half, i) => nameChord(half, treble.filter((n) => (n.x < middle) === (i === 0)), keyFifths));
@@ -478,10 +500,13 @@ export function recognize(page, layout, options = {}) {
       whole.foreign > 0.12 && named.every((c) => c.foreign < 0.1);
     if (split) halves.forEach((half, i) => add(named[i], (length / 2) * i, half));
     else add(whole, 0, bass);
+    const doubtful = whole
+      ? (split ? named : [whole]).some((c, i) => c.margin < 1.4 || c.foreign > 0.08 || new Set((split ? halves[i] : bass).map((n) => n.pc)).size < 2)
+      : unexplained;
 
     // 첫 마디가 유난히 좁으면 못갖춘마디
     const pickup = m.id === 1 && m.x1 - start < typical * 0.5;
-    return { id: m.id, clef, length, pickup, chords, onsets: [], leftHand: [], notes: bass };
+    return { id: m.id, clef, length, pickup, chords, onsets: [], leftHand: [], notes: bass, uncertain: doubtful && !pickup };
   });
 
   return { keyFifths, timeNum, timeDen, timeSignatureVisible: Boolean(detected), measures };

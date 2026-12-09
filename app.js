@@ -1,4 +1,4 @@
-import { prepare, detectLayout } from "./detect.js";
+import { prepare, detectLayout, deskew } from "./detect.js";
 import { renderScore } from "./render.js";
 import { openPdf, renderPdfPage } from "./pdf.js";
 import { recognize } from "./recognize.js";
@@ -31,7 +31,8 @@ const newState = (page, layout) => ({
 const CAPTURE_TIP = "악보를 화면 캡처(Win+Shift+S)한 뒤 Ctrl+V로 붙여 넣어 주세요.";
 
 /** 그림(비트맵·캔버스)에서 오선을 찾아 한 쪽의 작업 상태를 만든다. */
-function analyzeImage(image) {
+function analyzeImage(source) {
+  const { image } = deskew(source); // 기울어진 스캔은 먼저 바로잡음
   let page = prepare(image);
   let layout = detectLayout(page);
   // 너무 작은 이미지는 확대해서 새 음표가 또렷하게 그려지도록 함
@@ -274,6 +275,10 @@ function readLocally() {
   syncSelects();
 }
 
+/** 확인이 필요한 마디 번호 (키 없이 읽었고 아직 고치지 않은 것) */
+const doubtful = () =>
+  state?.analysis && !state.byAi ? state.analysis.measures.filter((m) => m.uncertain && !m.checked).map((m) => m.id) : [];
+
 const chordCount = () => state.analysis.measures.filter((m) => m.chords.length).length;
 
 async function ensureAiAnalysis() {
@@ -331,9 +336,19 @@ $("chordsBtn").addEventListener("click", () =>
     setStatus("코드를 읽는 중…");
     if (!state.analysis) readLocally();
     state.view = "chords";
-    return chordCount()
-      ? `${chordCount()}개 마디에 코드를 넣었습니다. 틀린 코드는 '코드 직접 고치기'에서 바꿀 수 있어요.`
-      : "왼손 음표를 읽지 못했습니다. 더 크고 선명한 악보를 넣어 주세요.";
+    if (!chordCount()) return "왼손 음표를 읽지 못했습니다. 더 크고 선명한 악보를 넣어 주세요.";
+    const check = doubtful();
+    return check.length
+      ? `${chordCount()}개 마디에 코드를 넣었습니다. 주황색 ${check.length}개 마디(${check.join(", ")}번)는 특히 확인해 주세요. 나머지도 틀릴 수 있으니 원본과 한번 대조해 보세요.`
+      : `${chordCount()}개 마디에 코드를 넣었습니다. 확신이 낮은 마디는 없지만, 틀린 곳이 있으면 '코드 직접 고치기'에서 바꿀 수 있어요.`;
+  }),
+);
+
+$("aiChordsBtn").addEventListener("click", () =>
+  run(async () => {
+    await ensureAiAnalysis();
+    state.view = "chords";
+    return "AI가 코드를 다시 읽었습니다. 이 결과도 틀릴 수 있으니 원본과 대조해 주세요.";
   }),
 );
 
@@ -378,7 +393,7 @@ function buildChordEditor() {
   $("chordInputs").replaceChildren(
     ...state.analysis.measures.map((measure) => {
       const row = document.createElement("label");
-      row.className = "chord-row";
+      row.className = "chord-row" + (!state.byAi && measure.uncertain ? " doubt" : "");
       const input = document.createElement("input");
       input.type = "text";
       const chords = () => state.replaced.get(measure.id)?.chords ?? measure.chords;
@@ -392,6 +407,8 @@ function buildChordEditor() {
             : { symbol, beat: (measure.length * i) / symbols.length },
         );
         measure.chords = next;
+        measure.checked = true;
+        row.classList.remove("doubt");
         const converted = state.replaced.get(measure.id);
         if (converted && state.byAi) converted.chords = next;
         else if (state.replaced.size) state.replaced = arrange(state.analysis, $("style").value);
@@ -412,6 +429,7 @@ function update() {
     const chordPosition = $("position").value;
     const chords = renderScore(page, layout, analysis, { chordPosition });
     state.outputs.chords = chords.canvas;
+    state.offsets.chords = chords.top;
     if (replaced.size) {
       const converted = renderScore(page, layout, analysis, {
         replaced,
@@ -419,6 +437,7 @@ function update() {
         showChords: $("showChords").checked,
       });
       state.outputs.converted = converted.canvas;
+      state.offsets.converted = converted.top;
       if (converted.failed.length && !busy) {
         setStatus(`${converted.failed.join(", ")}번 마디는 그리지 못해 원본을 유지했습니다.`, true);
       }
@@ -430,7 +449,7 @@ function update() {
   $("prevPage").disabled = busy || doc.index === 0;
   $("nextPage").disabled = busy || doc.index === doc.count - 1;
   const ready = !busy && layout.systems.length > 0;
-  for (const id of ["chordsBtn", "simplifyBtn", "askBtn", "key", "time"]) $(id).disabled = !ready;
+  for (const id of ["chordsBtn", "simplifyBtn", "askBtn", "aiChordsBtn", "key", "time"]) $(id).disabled = !ready;
   $("saveBtn").disabled = busy || !state.outputs[state.view];
   for (const tab of document.querySelectorAll(".tab")) {
     tab.disabled = !state.outputs[tab.dataset.view];
@@ -451,7 +470,20 @@ function draw() {
   const result = state.outputs[state.view];
   $("resultView").hidden = !result;
   $("placeholder").hidden = Boolean(result);
-  if (result) paint($("resultView"), result);
+  if (result) {
+    const rctx = paint($("resultView"), result);
+    // 확신이 낮은 마디는 화면에서만 주황색으로 표시 (저장되는 PNG에는 들어가지 않음)
+    for (const id of doubtful()) {
+      const m = state.layout.measures.find((m) => m.id === id);
+      const { treble, bass, spacing } = state.layout.systems[m.system];
+      const top = state.offsets[state.view] ?? 0;
+      rctx.fillStyle = "rgba(245, 158, 11, .14)";
+      rctx.strokeStyle = "rgba(217, 119, 6, .9)";
+      rctx.lineWidth = Math.max(2, spacing * 0.15);
+      rctx.fillRect(m.x0, treble.top + top - spacing, m.x1 - m.x0, bass.bottom - treble.top + spacing * 2);
+      rctx.strokeRect(m.x0, treble.top + top - spacing, m.x1 - m.x0, bass.bottom - treble.top + spacing * 2);
+    }
+  }
 
   if (!$("showMeasures").checked) return;
   // 확인용 표시 — 저장하는 PNG에는 포함되지 않음
